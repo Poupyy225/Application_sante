@@ -1,0 +1,512 @@
+}
+# Grouping by x
+if (!is_categorical(df[[x]])) stop("La variable indépendante doit être catégorielle pour les tests de comparaison de groupes.")
+k <- dplyr::n_distinct(df[[x]], na.rm = TRUE)
+if (k <= 2) {
+if (paired) {
+# Wilcoxon signed-rank: requires paired samples across subject_id or matched rows
+# Expect: y numeric, x indicates two conditions, subject_id provided
+if (is.null(subject_id)) stop("Wilcoxon apparié: un identifiant de sujet est requis.")
+if (!is.numeric(df[[y]])) stop("Wilcoxon apparié: y doit être numérique.")
+# Build paired wide per subject
+vals <- df %>%
+select(all_of(c(subject_id, x, y))) %>%
+filter(!is.na(.data[[subject_id]]) & !is.na(.data[[x]]) & !is.na(.data[[y]])) %>%
+group_by(.data[[subject_id]], .data[[x]]) %>%
+summarize(value = median(.data[[y]], na.rm = TRUE), .groups = "drop") %>%
+tidyr::pivot_wider(names_from = all_of(x), values_from = value)
+if (ncol(vals) != 3) stop("Wilcoxon apparié: impossible de constituer des paires (vérifier x (2 niveaux) et subject_id).")
+v1 <- vals[[2]]; v2 <- vals[[3]]
+wt <- suppressWarnings(stats::wilcox.test(v1, v2, paired = TRUE, exact = FALSE))
+res$name <- "Wilcoxon signé-rangs (appariés)"
+res$h0 <- "H0: Les médianes sont égales entre conditions"
+res$ha <- "Hₐ: Les médianes diffèrent"
+res$fit <- wt
+return(res)
+} else {
+# Mann-Whitney (indépendants)
+if (!is.numeric(df[[y]])) stop("Mann-Whitney: y doit être numérique.")
+wt <- suppressWarnings(stats::wilcox.test(df[[y]] ~ df[[x]], paired = FALSE, exact = FALSE))
+res$name <- "Wilcoxon-Mann-Whitney (2 échantillons indépendants)"
+res$h0 <- "H0: Les distributions (médianes) sont identiques entre groupes"
+res$ha <- "Hₐ: Les distributions diffèrent"
+res$fit <- wt
+return(res)
+}
+} else {
+# Kruskal-Wallis k>2
+if (!is.numeric(df[[y]])) stop("Kruskal-Wallis: y doit être numérique.")
+kw <- suppressWarnings(stats::kruskal.test(df[[y]] ~ df[[x]]))
+res$name <- "Kruskal-Wallis (k > 2 groupes indépendants)"
+res$h0 <- "H0: Les distributions (médianes) sont identiques parmi les groupes"
+res$ha <- "Hₐ: Au moins un groupe diffère"
+res$fit <- kw
+return(res)
+}
+}
+interpret_p <- function(p, alpha = 0.05) {
+if (is.na(p)) return("P-value indisponible.")
+if (p < alpha) {
+paste0("p = ", signif(p, 4), " < ", alpha, " → Rejet de H0. Différence/association statistiquement significative.")
+} else {
+paste0("p = ", signif(p, 4), " ≥ ", alpha, " → Non-rejet de H0. Aucune preuve de différence/association.")
+}
+}
+# Safe read: default or uploaded
+safe_read <- function(path) {
+ext <- tools::file_ext(path)
+if (tolower(ext) %in% c("xlsx", "xls")) {
+readxl::read_excel(path)
+} else {
+readr::read_csv(path, show_col_types = FALSE)
+}
+}
+# Save & load best model
+save_best_model <- function(best) {
+try(saveRDS(best, BEST_MODEL_FILE), silent = TRUE)
+}
+load_best_model <- function() {
+if (file.exists(BEST_MODEL_FILE)) {
+tryCatch(readRDS(BEST_MODEL_FILE), error = function(e) NULL)
+} else NULL
+}
+# Users DB load/save
+load_users_db <- function() {
+if (file.exists(USERS_DB_FILE)) {
+suppressWarnings(readr::read_csv(USERS_DB_FILE, show_col_types = FALSE))
+} else tibble(
+timestamp = as.POSIXct(character()),
+prenom = character(),
+nom = character(),
+profession = character(),
+ville = character(),
+pays = character(),
+departement = character(),
+latitude = numeric(),
+longitude = numeric(),
+user_id = character()
+)
+}
+append_user <- function(rec) {
+db <- load_users_db()
+db2 <- bind_rows(db, rec)
+readr::write_csv(db2, USERS_DB_FILE)
+db2
+}
+# OpenAI helper (Copilot IA)
+ask_copilot <- function(prompt, api_key = Sys.getenv("OPENAI_API_KEY")) {
+if (is.null(api_key) || api_key == "") {
+return("Clé API manquante. Définissez Sys.setenv(OPENAI_API_KEY = \"votre_clé_personnelle\").")
+}
+url <- "https://api.openai.com/v1/chat/completions"
+body <- list(
+model = "gpt-4o-mini",
+messages = list(
+list(role = "system", content = "Tu es un copilote pédagogique en statistique et machine learning. Explique clairement, brièvement, et avec bienveillance."),
+list(role = "user", content = prompt)
+),
+temperature = 0.2
+)
+res <- httr::POST(
+url,
+httr::add_headers(Authorization = paste("Bearer", api_key), `Content-Type` = "application/json"),
+body = jsonlite::toJSON(body, auto_unbox = TRUE)
+)
+if (httr::status_code(res) >= 300) return(paste("Erreur API:", httr::content(res, as = "text", encoding = "UTF-8")))
+cont <- httr::content(res, as = "parsed", type = "application/json")
+tryCatch(cont$choices[[1]]$message$content, error = function(e) "Réponse API introuvable.")
+}
+# -----------------------------
+# UI
+# -----------------------------
+ui <- page_navbar(
+title = "Plateforme interactive — Tests non paramétriques & Prédiction du Diabète",
+theme = bs_theme(
+version = 5,
+bootswatch = "flatly",
+base_font = font_collection(app_font),
+primary = accent_color,
+secondary = brand_color,
+success = success_color,
+danger = danger_color,
+bg = light_bg
+),
+window_title = "Projet Final — Guy-Serges",
+header = tagList(
+useShinyjs(),
+tags$style(HTML(paste0("
+body { font-family: ", app_font, "; }
+.navbar { position: sticky; top: 0; z-index: 1000; }
+.card { border: 1px solid #eaeaea; box-shadow: 0 1px 4px rgba(0,0,0,0.06); border-radius: 10px; }
+h1,h2,h3 { color: ", brand_color, "; }
+.section-title { border-left: 4px solid ", accent_color, "; padding-left: 8px; margin-top: 20px; }
+.fa-icon { margin-right: 8px; color: ", accent_color, "; }
+.fixed-footer { position: fixed; bottom: 0; left: 0; right: 0; background: ", light_bg, "; padding: 6px 12px; border-top: 1px solid #eee; }
+"))),
+# JS Geolocation: push coords to Shiny input 'geo_coords'
+tags$script(HTML("
+(function() {
+function sendPosition(pos) {
+Shiny.setInputValue('geo_coords', {lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy}, {priority: 'event'});
+}
+function askGeo() {
+if (navigator.geolocation) {
+navigator.geolocation.getCurrentPosition(sendPosition, function(err){
+Shiny.setInputValue('geo_coords_error', err.message, {priority: 'event'});
+});
+}
+}
+document.addEventListener('DOMContentLoaded', askGeo);
+})();
+"))
+),
+# Onglet Accueil / Inscription / Connexion
+nav_panel("Accueil & Connexion", icon = bsicons::bs_icon("person-bounding-box"),
+layout_column_wrap(width = 1/2,
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("person-plus")), strong("Inscription")),
+div(class = "text-muted", "Merci de renseigner vos informations pour personnaliser l’expérience et la cartographie."),
+textInput("prenom", "Prénom"),
+textInput("nom", "Nom"),
+textInput("profession", "Profession"),
+textInput("ville", "Ville"),
+textInput("pays", "Pays", value = "Côte d’Ivoire"),
+textInput("departement", "Département"),
+div(class = "text-muted", "Votre localisation peut être détectée automatiquement (si vous l’autorisez)."),
+actionButton("btn_register", "Créer mon compte", class = "btn btn-primary")
+),
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("box-arrow-in-right")), strong("Connexion")),
+textInput("login_user_id", "Identifiant (email ou pseudo)"),
+passwordInput("login_password", "Mot de passe"),
+actionButton("btn_login", "Se connecter", class = "btn btn-success"),
+div(class = "text-muted mt-2", "Astuce: lors de l’inscription, un identifiant sera généré automatiquement si vous n’en avez pas.")
+)
+),
+hr(),
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("info-circle")), strong("À propos du projet")),
+p("Plateforme interactive de tests non paramétriques et de prédiction du diabète."),
+p("Encadrant: Idriss Olivier BADO · Réalisé par Guy-Serges Arthur & Copilot.")
+)
+),
+# Onglet Base de Données
+nav_panel("Base de données", icon = bsicons::bs_icon("database"),
+layout_column_wrap(width = 1/2,
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("filetype-csv")), strong("Chargement des données")),
+fileInput("file", "Importer un fichier (CSV ou Excel)", accept = c(".csv", ".xlsx", ".xls")),
+div(class = "text-muted", "Si aucun fichier n’est importé, l’application charge automatiquement diabetes.csv."),
+actionButton("btn_reload", "Recharger par défaut", class = "btn btn-outline-primary")
+),
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("table")), strong("Structure & Qualité des variables")),
+withSpinner(DTOutput("table_vars"), type = 6)
+)
+),
+hr(),
+layout_column_wrap(width = 1/2,
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("bar-chart-line")), strong("Résumé statistique")),
+withSpinner(DTOutput("summary_stats"), type = 6)
+),
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("graph-up")), strong("Histogrammes des variables numériques")),
+selectInput("hist_var", "Choisir une variable numérique", choices = NULL),
+withSpinner(plotlyOutput("hist_plot"), type = 6)
+)
+)
+),
+# Onglet Analyse Non Paramétrique
+nav_panel("Analyse non paramétrique", icon = bsicons::bs_icon("calculator"),
+layout_column_wrap(width = 1/3,
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("toggles")), strong("Paramètres du test")),
+selectInput("y_var", "Variable dépendante (y)", choices = NULL),
+selectInput("x_var", "Variable indépendante (x)", choices = NULL),
+checkboxInput("paired", "Échantillons appariés (requiert un identifiant de sujet)", FALSE),
+textInput("subject_id", "Identifiant de sujet (bloc) pour appariement/Friedman (optionnel)"),
+checkboxInput("correlation", "Tester une corrélation (Spearman)", FALSE),
+checkboxInput("friedman", "Test de Friedman (k traitements, blocs)", FALSE),
+actionButton("btn_run_test", "Exécuter le test", class = "btn btn-primary")
+),
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("search")), strong("Hypothèses & Résultats")),
+h5(textOutput("test_name")),
+p(tags$b("H0:"), textOutput("h0_text")),
+p(tags$b("Hₐ:"), textOutput("ha_text")),
+p(tags$b("Statistique:"), textOutput("stat_text")),
+p(tags$b("p-value:"), textOutput("p_text")),
+div(class = "alert alert-info", textOutput("interp_text"))
+),
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("graph-up-arrow")), strong("Visualisations")),
+withSpinner(plotlyOutput("box_plot"), type = 6),
+withSpinner(plotlyOutput("dist_plot"), type = 6)
+)
+)
+),
+# Onglet Prédiction du Diabète (ML)
+nav_panel("Prédiction du Diabète (ML)", icon = bsicons::bs_icon("cpu"),
+layout_column_wrap(width = 1/2,
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("rocket-takeoff")), strong("Entraînement automatique & Évaluation")),
+div(class = "text-muted", "Les modèles sont entraînés automatiquement au démarrage. Le meilleur (AUC) est sauvegardé."),
+withSpinner(plotlyOutput("roc_plot"), type = 6),
+fluidRow(
+column(6, div(class = "alert alert-secondary", tags$b("AUC GLM:"), textOutput("auc_glm"))),
+column(6, div(class = "alert alert-secondary", tags$b("AUC RF:"), textOutput("auc_rf")))
+),
+div(class = "section-title", "Calibration des probabilités"),
+withSpinner(plotlyOutput("calib_plot"), type = 6)
+),
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("joystick")), strong("Interface de prédiction (manuel)")),
+div(class = "text-muted", "Saisissez les paramètres médicaux pour obtenir une probabilité et une classe prédite."),
+numericInput("in_Pregnancies", "Pregnancies", 1, min = 0, step = 1),
+numericInput("in_Glucose", "Glucose", 120, min = 0),
+numericInput("in_BloodPressure", "BloodPressure", 70, min = 0),
+numericInput("in_SkinThickness", "SkinThickness", 20, min = 0),
+numericInput("in_Insulin", "Insulin", 80, min = 0),
+numericInput("in_BMI", "BMI", 30, min = 0),
+numericInput("in_DPF", "DiabetesPedigreeFunction", 0.5, min = 0),
+numericInput("in_Age", "Age", 35, min = 0),
+actionButton("btn_predict", "Prédire", class = "btn btn-success"),
+hr(),
+div(class = "alert alert-primary", tags$b("Probabilité de diabète:"), textOutput("pred_prob")),
+div(class = "alert alert-primary", tags$b("Classe prédite (0/1):"), textOutput("pred_class"))
+)
+),
+hr(),
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("table")), strong("Prédiction en lot sur la base active")),
+withSpinner(DTOutput("batch_preds"), type = 6)
+),
+hr(),
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("diagram-2")), strong("Explicabilité (DALEX) — Importance des variables")),
+withSpinner(plotlyOutput("vip_plot"), type = 6)
+)
+),
+# Onglet Copilot IA
+nav_panel("Copilot IA", icon = bsicons::bs_icon("chat"),
+layout_column_wrap(width = 1/2,
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("chat-text")), strong("Assistant statistique & méthodologique")),
+textAreaInput("ai_input", "Posez votre question (tests, interprétations, ML, calibration, DALEX…)", rows = 4),
+actionButton("ai_send", "Envoyer", class = "btn btn-primary"),
+hr(),
+withSpinner(uiOutput("ai_history"), type = 6),
+div(class = "text-muted", "Définissez votre clé: Sys.setenv(OPENAI_API_KEY = \"votre_clé_personnelle\")")
+)
+)
+),
+# Onglet Tableau de bord des personnes connectées
+nav_panel("Tableau de bord des personnes connectées", icon = bsicons::bs_icon("geo"),
+layout_column_wrap(width = 1/2,
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("map")), strong("Cartographie des connexions")),
+withSpinner(leafletOutput("users_map", height = 450), type = 6)
+),
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("bar-chart")), strong("Localités les plus fréquentes")),
+withSpinner(plotlyOutput("top_cities_plot"), type = 6),
+withSpinner(plotlyOutput("top_countries_plot"), type = 6)
+)
+),
+hr(),
+card(
+header = div(class = "section-title", span(class = "fa-icon", bsicons::bs_icon("list-check")), strong("Journal des connexions")),
+withSpinner(DTOutput("users_table"), type = 6)
+)
+),
+footer = div(class = "fixed-footer",
+span("Projet Final — Plateforme interactive de tests non paramétriques & ML. Présentation Guy-Serges Arthur.")
+)
+)
+# -----------------------------
+# Packages
+# -----------------------------
+library(shiny)
+library(bslib)
+library(shinyjs)
+library(DT)
+library(readr)
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(ggplot2)
+library(plotly)
+library(randomForest)
+library(pROC)
+library(DALEX)
+library(ggthemes)
+library(shinycssloaders)
+library(leaflet)
+library(stringr)
+library(forcats)
+library(tibble)
+library(stats)
+library(httr)
+library(jsonlite)
+library(bsicons)   # ✅ ajouté
+install.packages("bsicons")
+# -----------------------------
+# Packages
+# -----------------------------
+library(shiny)
+library(bslib)
+library(shinyjs)
+library(DT)
+library(readr)
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(ggplot2)
+library(plotly)
+library(randomForest)
+library(pROC)
+library(DALEX)
+library(ggthemes)
+library(shinycssloaders)
+library(leaflet)
+library(stringr)
+library(forcats)
+library(tibble)
+library(stats)
+library(httr)
+library(jsonlite)
+library(bsicons)   # ✅ ajouté
+# -----------------------------
+# Constantes & Helpers
+# -----------------------------
+DEFAULT_FILE <- "diabetes.csv"
+BEST_MODEL_FILE <- "best_model.rds"
+USERS_DB_FILE <- "users_db.csv"
+app_font <- "system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif"
+brand_color <- "#2C3E50"
+accent_color <- "#0E7C86"
+success_color <- "#2ECC71"
+danger_color <- "#E74C3C"
+light_bg <- "#F7F9FC"
+# -----------------------------
+# UI
+# -----------------------------
+ui <- page_navbar(
+title = "Plateforme interactive — Tests non paramétriques & Prédiction du Diabète",
+theme = bs_theme(
+version = 5,
+bootswatch = "flatly",
+primary = accent_color,
+secondary = brand_color,
+success = success_color,
+danger = danger_color,
+bg = light_bg,       # ✅ fond clair
+fg = "#1a1a1a"       # ✅ texte par défaut
+),
+window_title = "Projet Final — Guy-Serges",
+header = tagList(
+useShinyjs(),
+tags$style(HTML(paste0("
+body { font-family: ", app_font, "; }
+.navbar { position: sticky; top: 0; z-index: 1000; }
+.card { border: 1px solid #eaeaea; box-shadow: 0 1px 4px rgba(0,0,0,0.06); border-radius: 10px; }
+h1,h2,h3 { color: ", brand_color, "; }
+.section-title { border-left: 4px solid ", accent_color, "; padding-left: 8px; margin-top: 20px; }
+.fa-icon { margin-right: 8px; color: ", accent_color, "; }
+.fixed-footer { position: fixed; bottom: 0; left: 0; right: 0; background: ", light_bg, "; padding: 6px 12px; border-top: 1px solid #eee; }
+")))
+),
+# ... le reste de tes onglets (Accueil, Base de données, Analyse, ML, Copilot IA, Tableau de bord)
+)
+# -----------------------------
+# Server
+# -----------------------------
+server <- function(input, output, session) {
+# ... ton code serveur inchangé
+}
+# -----------------------------
+# Lancement
+# -----------------------------
+shinyApp(ui, server)
+# -----------------------------
+# Packages
+# -----------------------------
+library(shiny)
+library(bslib)
+library(shinyjs)
+library(DT)
+library(readr)
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(ggplot2)
+library(plotly)
+library(randomForest)
+library(pROC)
+library(DALEX)
+library(ggthemes)
+library(shinycssloaders)
+library(leaflet)
+library(stringr)
+library(forcats)
+library(tibble)
+library(stats)
+library(httr)
+library(jsonlite)
+library(bsicons)   # ✅ ajouté
+# -----------------------------
+# Constantes & Helpers
+# -----------------------------
+DEFAULT_FILE <- "diabetes.csv"
+BEST_MODEL_FILE <- "best_model.rds"
+USERS_DB_FILE <- "users_db.csv"
+app_font <- "system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif"
+brand_color <- "#2C3E50"
+accent_color <- "#0E7C86"
+success_color <- "#2ECC71"
+danger_color <- "#E74C3C"
+light_bg <- "#F7F9FC"
+# -----------------------------
+# UI
+# -----------------------------
+ui <- page_navbar(
+title = "Plateforme interactive — Tests non paramétriques & Prédiction du Diabète",
+theme = bs_theme(
+version = 5,
+bootswatch = "flatly",
+primary = accent_color,
+secondary = brand_color,
+success = success_color,
+danger = danger_color,
+bg = light_bg,       # ✅ fond clair
+fg = "#1a1a1a"       # ✅ texte par défaut
+),
+window_title = "Projet Final — Guy-Serges",
+header = tagList(
+useShinyjs(),
+tags$style(HTML(paste0("
+body { font-family: ", app_font, "; }
+.navbar { position: sticky; top: 0; z-index: 1000; }
+.card { border: 1px solid #eaeaea; box-shadow: 0 1px 4px rgba(0,0,0,0.06); border-radius: 10px; }
+h1,h2,h3 { color: ", brand_color, "; }
+.section-title { border-left: 4px solid ", accent_color, "; padding-left: 8px; margin-top: 20px; }
+.fa-icon { margin-right: 8px; color: ", accent_color, "; }
+.fixed-footer { position: fixed; bottom: 0; left: 0; right: 0; background: ", light_bg, "; padding: 6px 12px; border-top: 1px solid #eee; }
+")))
+),
+# ... le reste de tes onglets (Accueil, Base de données, Analyse, ML, Copilot IA, Tableau de bord)
+)
+# -----------------------------
+# Server
+# -----------------------------
+server <- function(input, output, session) {
+# ... ton code serveur inchangé
+}
+# -----------------------------
+# Lancement
+# -----------------------------
+shinyApp(ui, server)

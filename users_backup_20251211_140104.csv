@@ -1,0 +1,6 @@
+"session_id","name","prenom","profession","city","country","department","lat","lon","geocode_source","ts"
+"2d40683934b9ffbcaae779725f1f4d14","KOFFI","BADOU CHRISTIAN YANNICK","Etudiant","Abidjan","C<U+00F4>te d<U+2019>Ivoire","Koumassi",5.320357,-4.016107,"nominatim","2025-12-11 13:51:30.019486"
+"f10c1608596134838357173589d40907","KOFFI","BADOU CHRISTIAN YANNICK","Etudiant","Abidjan","C<U+00F4>te d'Ivoire","Koumassi",5.320357,-4.016107,"nominatim","2025-12-11 12:46:34.093685"
+"c3c3e8e37b7ae8b077f4c77114d9be1f","KOFFI","BADOU CHRISTIAN YANNICK","Etudiant","Abidjan","C<U+00F4>te d'Ivoire","Koumassi",5.320357,-4.016107,"nominatim","2025-12-11 12:44:09.496022"
+"8f22878a119f1402c56ec774d326b7b2","KOFFI","BADOU CHRISTIAN YANNICK","ETUDIANT","ABIDJAN","C<U+00F4>te d'Ivoire","KOUMASSI",5.320357,-4.016107,"nominatim","2025-12-11 12:07:18.639297"
+"e0234091627ffbeb59da1f5bbf7ee5dd","koffi","badou christian yannick","etudiant","abidjan","C<U+00F4>te d'Ivoire","koumassi",5.320357,-4.016107,"nominatim","2025-12-11 10:23:38.847693"
